@@ -1,16 +1,24 @@
 import { GoogleGenAI, Chat, GenerateContentResponse, FunctionDeclaration, Type } from "@google/genai";
 import { CompanyConfig, UserProfile, EmailLog } from "../types";
 
-// Safe access to API Key to avoid "process is not defined" crashes in browser environments
+// Função robusta para buscar a API Key em qualquer formato
 const getApiKey = () => {
-  try {
-    if (typeof process !== "undefined" && process.env) {
-      return process.env.API_KEY || "";
-    }
-  } catch (e) {
-    console.warn("Ambiente sem acesso a process.env");
-  }
-  return "";
+  // Tenta encontrar a chave em ordem de prioridade
+  const candidates = [
+    // @ts-ignore - Padrão Vite
+    typeof import.meta !== 'undefined' ? import.meta.env?.VITE_API_KEY : undefined,
+    // @ts-ignore - Tentativa direta no Vite (se configurado)
+    typeof import.meta !== 'undefined' ? import.meta.env?.API_KEY : undefined,
+    // @ts-ignore - Padrão Create React App
+    typeof process !== 'undefined' ? process.env?.REACT_APP_API_KEY : undefined,
+    // @ts-ignore - Padrão Next.js
+    typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_API_KEY : undefined,
+    // @ts-ignore - Padrão Genérico Node/Server
+    typeof process !== 'undefined' ? process.env?.API_KEY : undefined
+  ];
+
+  // Retorna a primeira chave válida encontrada
+  return candidates.find(key => key && key.length > 0) || "";
 };
 
 const apiKey = getApiKey();
@@ -58,10 +66,11 @@ const emailTool: FunctionDeclaration = {
 
 // Nova função para gerar relatório analítico via chat
 export const generateSessionReport = async (history: string): Promise<string> => {
-    if (!apiKey) return "Não foi possível gerar o relatório: API Key não configurada.";
+    const key = getApiKey();
+    if (!key) return "Não foi possível gerar o relatório: API Key não detectada.";
     
     try {
-        const reportAI = new GoogleGenAI({ apiKey });
+        const reportAI = new GoogleGenAI({ apiKey: key });
         const model = reportAI.models.getGenerativeModel({ 
             model: 'gemini-2.5-flash',
             config: {
@@ -85,7 +94,7 @@ export const generateSessionReport = async (history: string): Promise<string> =>
         return result.response.text();
     } catch (e) {
         console.error("Erro ao gerar relatório", e);
-        return "Erro ao gerar o relatório automático. Verifique a configuração da API Key.";
+        return "Erro ao gerar o relatório automático.";
     }
 };
 
@@ -145,6 +154,8 @@ Status: Cliente da base acessando para suporte ou novas demandas.`;
 };
 
 export const initializeChat = (config: CompanyConfig, user: UserProfile) => {
+  const currentKey = getApiKey();
+  
   let toneInstruction = "";
 
   switch (config.tone) {
@@ -205,29 +216,31 @@ export const initializeChat = (config: CompanyConfig, user: UserProfile) => {
     TOM DE VOZ: ${toneInstruction}
   `;
 
-  // Safely attempt to create chat. If apiKey is missing, it will fail later or log warning.
-  if (!apiKey) {
-      console.error("CRITICAL: API Key missing. Chat initialization will fail.");
+  if (!currentKey) {
+      console.error("CRITICAL: API Key missing.");
   }
 
-  chatSession = ai.chats.create({
+  const instanceAI = new GoogleGenAI({ apiKey: currentKey });
+  chatSession = instanceAI.chats.create({
     model: 'gemini-2.5-flash',
     config: {
       systemInstruction: systemInstruction,
-      temperature: 0.2, // Temperatura mais baixa para ser mais determinístico e menos "criativo/vendedor"
+      temperature: 0.2, 
       tools: [{ functionDeclarations: [emailTool] }],
     },
   });
 };
 
 export const sendMessageToGemini = async function* (message: string, imageBase64?: string): AsyncGenerator<string, void, unknown> {
+  const currentKey = getApiKey();
+  
   if (!chatSession) {
     yield "⚠️ Erro de Inicialização: Sessão de chat não encontrada. Tente recarregar a página.";
     return;
   }
 
-  if (!apiKey) {
-      yield "⚠️ **Erro de Configuração**: A chave de API (API Key) não foi detectada.\n\nSe você está rodando no Vercel:\n1. Vá em **Settings > Environment Variables**.\n2. Adicione uma chave chamada `API_KEY` com sua chave do Google Gemini.\n3. Faça o Redeploy do projeto.";
+  if (!currentKey) {
+      yield "⚠️ **Chave de API não detectada.**\n\nPor favor, no painel do Vercel, adicione uma variável de ambiente chamada `VITE_API_KEY` (ou `API_KEY`) contendo sua chave do Google AI Studio e faça o Redeploy.";
       return;
   }
 
@@ -332,12 +345,13 @@ ${fc.args['solution']}`;
   } catch (error: any) {
     console.error("Error communicating with Gemini:", error);
     
-    // Tratamento de erros específicos para ajudar o usuário
-    if (error.toString().includes('403') || error.toString().includes('API key')) {
-        yield "⚠️ **Acesso Negado (Erro 403)**: A API Key configurada é inválida ou não tem permissão. Verifique suas configurações no Vercel.";
+    // Tratamento de erro simplificado
+    const errorMsg = error.toString();
+    if (errorMsg.includes('403') || errorMsg.includes('API key')) {
+        yield "⚠️ **Chave de API Inválida (Erro 403)**.\nA chave configurada no Vercel parece incorreta. Verifique se copiou o código completo.";
         return;
     }
 
-    yield "Ocorreu uma instabilidade momentânea na comunicação com a I.A. Por favor, verifique se sua API Key está configurada corretamente nas variáveis de ambiente e tente novamente.";
+    yield `Ocorreu uma instabilidade na conexão. Por favor, tente novamente.`;
   }
 };
